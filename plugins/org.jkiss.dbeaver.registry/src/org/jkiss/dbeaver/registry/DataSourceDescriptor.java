@@ -1696,6 +1696,9 @@ public class DataSourceDescriptor
         if (isConnected() && !disconnect(monitor, reflect)) {
             return false;
         }
+        // Re-read connection config and credentials from disk before reconnecting so that external
+        // rotation of credentials or connection details (host/port/URL) is picked up automatically.
+        getRegistry().refreshConfig(List.of(getId()));
         return connect(monitor, true, reflect);
     }
 
