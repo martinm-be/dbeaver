@@ -1124,6 +1124,10 @@ public class DataSourceDescriptor
     private boolean connect0(DBRProgressMonitor monitor, boolean initialize, boolean reflect) throws DBException {
         log.debug("Connect with '" + getName() + "' (" + getId() + ")");
 
+        // Re-read connection config and credentials from disk so that external rotation of
+        // credentials or connection details (host/port/URL) is picked up on every connect.
+        getRegistry().refreshConfig(List.of(getId()));
+
         resolveSecretsIfNeeded();
 
         String forceSecretId = getPreferenceStore().getString(DBPConnectionConfiguration.PROP_SECRET_SUBJECT_ID);
@@ -1696,9 +1700,6 @@ public class DataSourceDescriptor
         if (isConnected() && !disconnect(monitor, reflect)) {
             return false;
         }
-        // Re-read connection config and credentials from disk before reconnecting so that external
-        // rotation of credentials or connection details (host/port/URL) is picked up automatically.
-        getRegistry().refreshConfig(List.of(getId()));
         return connect(monitor, true, reflect);
     }
 
