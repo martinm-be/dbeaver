@@ -1131,6 +1131,7 @@ public class DataSourceDescriptor
 
         // Re-read connection config and credentials from disk so that external rotation of
         // credentials or connection details (host/port/URL) is picked up on every connect.
+        log.info("CREDS_EXPIRY: connect0 refreshConfig for '" + getName() + "' (" + getId() + ")");
         getRegistry().refreshConfig(List.of(getId()));
 
         resolveSecretsIfNeeded();

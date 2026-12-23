@@ -92,6 +92,7 @@ import org.jkiss.dbeaver.registry.data.hints.ValueHintRegistry;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.runtime.DBeaverNotifications;
 import org.jkiss.dbeaver.runtime.jobs.DataSourceJob;
+import org.jkiss.dbeaver.runtime.jobs.InvalidateJob;
 import org.jkiss.dbeaver.tools.transfer.ui.internal.DTUIMessages;
 import org.jkiss.dbeaver.ui.*;
 import org.jkiss.dbeaver.ui.controls.*;
@@ -4300,6 +4301,12 @@ public class ResultSetViewer extends Viewer
     @Override
     public void refresh()
     {
+        doRefresh(false);
+    }
+
+    private void doRefresh(boolean skipCredentialsExpiryCheck)
+    {
+        log.info("CREDS_EXPIRY: doRefresh entered, skipCredentialsExpiryCheck=" + skipCredentialsExpiryCheck);
         if (!checkForChanges()) {
             return;
         }
@@ -4308,6 +4315,15 @@ public class ResultSetViewer extends Viewer
 
         // Pump data
         DBSDataContainer dataContainer = getDataContainer();
+
+        // If the connection advertises a credentials-expiry window and we're past (or within the
+        // 5s grace band of) it, invalidate the connection before fetching so the reconnect picks
+        // up externally-rotated credentials. Without this, the data pump would send stale creds
+        // and fail with a permission or authentication error.
+        if (!skipCredentialsExpiryCheck && dataContainer != null && isCredentialsExpired(dataContainer)) {
+            invalidateAndThenRefresh(dataContainer);
+            return;
+        }
 
         if (dataContainer != null) {
             DBDDataFilter dataFilter = restoreDataFilter(dataContainer);
@@ -4329,6 +4345,91 @@ public class ResultSetViewer extends Viewer
         } else {
             DBWorkbench.getPlatformUI().showError(ResultSetMessages.error_execute_query_title, ResultSetMessages.error_viewer_detached);
         }
+    }
+
+    // Credentials-expiry property key. Set by external tooling that rotates credentials so DBeaver
+    // can proactively invalidate the connection just before fetching rather than reusing a conn
+    // whose underlying Vault/secrets-manager role has already been revoked.
+    private static final String CREDENTIALS_EXPIRY_PROPERTY = "bs.credentials-expiry-utc";
+    private static final long CREDENTIALS_EXPIRY_GRACE_SECONDS = 5;
+
+    private static boolean isCredentialsExpired(@NotNull DBSDataContainer dataContainer) {
+        DBPDataSource dataSource = dataContainer.getDataSource();
+        if (dataSource == null) {
+            log.info("CREDS_EXPIRY: dataSource null, skipping expiry check");
+            return false;
+        }
+        String containerName = dataSource.getContainer().getName();
+        String expiry = dataSource.getContainer().getConnectionConfiguration()
+            .getProperties().get(CREDENTIALS_EXPIRY_PROPERTY);
+        if (CommonUtils.isEmpty(expiry)) {
+            log.info("CREDS_EXPIRY: no " + CREDENTIALS_EXPIRY_PROPERTY + " on '" + containerName + "'");
+            return false;
+        }
+        try {
+            Instant deadline = Instant.parse(expiry);
+            Instant now = Instant.now();
+            boolean expired = now.isAfter(deadline.minusSeconds(CREDENTIALS_EXPIRY_GRACE_SECONDS));
+            log.info("CREDS_EXPIRY: '" + containerName + "' deadline=" + deadline + " now=" + now + " expired=" + expired);
+            return expired;
+        } catch (Exception e) {
+            log.info("CREDS_EXPIRY: invalid " + CREDENTIALS_EXPIRY_PROPERTY + " value on '" + containerName + "': " + expiry, e);
+            return false;
+        }
+    }
+
+    private void invalidateAndThenRefresh(@NotNull DBSDataContainer dataContainer) {
+        log.info("CREDS_EXPIRY: scheduling invalidate before refresh for '"
+            + (dataContainer.getDataSource() == null ? "?" : dataContainer.getDataSource().getContainer().getName()) + "'");
+        new AbstractJob("Invalidate connection (credentials expired)") {
+            {
+                setUser(true);
+            }
+            @NotNull
+            @Override
+            protected IStatus run(@NotNull DBRProgressMonitor monitor) {
+                try {
+                    DBPDataSource dataSource = dataContainer.getDataSource();
+                    if (dataSource != null) {
+                        log.info("CREDS_EXPIRY: calling InvalidateJob.invalidateDataSource for '" + dataSource.getContainer().getName() + "'");
+                        InvalidateJob.invalidateDataSource(monitor, dataSource, false, true, null);
+                        log.info("CREDS_EXPIRY: InvalidateJob.invalidateDataSource returned for '" + dataSource.getContainer().getName() + "'");
+                    }
+                } catch (Throwable e) {
+                    log.info("CREDS_EXPIRY: error invalidating connection before refresh", e);
+                }
+                // Skip the expiry check on the follow-up refresh so we don't loop if the
+                // on-disk expiry is itself stale (e.g. the credential-rotator hasn't run).
+                UIUtils.asyncExec(() -> doRefresh(true));
+                return Status.OK_STATUS;
+            }
+        }.schedule();
+    }
+
+    private void invalidateAndThenRefreshData(@NotNull DBSDataContainer dataContainer, @Nullable Runnable onSuccess) {
+        log.info("CREDS_EXPIRY: scheduling invalidate before refreshData for '"
+            + (dataContainer.getDataSource() == null ? "?" : dataContainer.getDataSource().getContainer().getName()) + "'");
+        new AbstractJob("Invalidate connection (credentials expired)") {
+            {
+                setUser(true);
+            }
+            @NotNull
+            @Override
+            protected IStatus run(@NotNull DBRProgressMonitor monitor) {
+                try {
+                    DBPDataSource dataSource = dataContainer.getDataSource();
+                    if (dataSource != null) {
+                        log.info("CREDS_EXPIRY: calling InvalidateJob.invalidateDataSource (refreshData) for '" + dataSource.getContainer().getName() + "'");
+                        InvalidateJob.invalidateDataSource(monitor, dataSource, false, true, null);
+                        log.info("CREDS_EXPIRY: InvalidateJob.invalidateDataSource (refreshData) returned for '" + dataSource.getContainer().getName() + "'");
+                    }
+                } catch (Throwable e) {
+                    log.info("CREDS_EXPIRY: error invalidating connection before refreshData", e);
+                }
+                UIUtils.asyncExec(() -> doRefreshData(onSuccess, true));
+                return Status.OK_STATUS;
+            }
+        }.schedule();
     }
 
     private void applyDefaultOrdering() {
@@ -4405,6 +4506,11 @@ public class ResultSetViewer extends Viewer
 
     @Override
     public boolean refreshData(@Nullable Runnable onSuccess) {
+        return doRefreshData(onSuccess, false);
+    }
+
+    private boolean doRefreshData(@Nullable Runnable onSuccess, boolean skipCredentialsExpiryCheck) {
+        log.info("CREDS_EXPIRY: doRefreshData entered, skipCredentialsExpiryCheck=" + skipCredentialsExpiryCheck);
         if (!verifyQuerySafety() || !checkForChanges() || !isVisible() || !isWindowVisible) {
             needToRetryTaskOnWindowDeiconified = !isWindowVisible;
             this.onSuccess = onSuccess;
@@ -4415,6 +4521,14 @@ public class ResultSetViewer extends Viewer
         DataEditorFeatures.RESULT_SET_REFRESH.use();
 
         DBSDataContainer dataContainer = getDataContainer();
+
+        // Proactively invalidate the connection if the advertised credentials-expiry window has
+        // elapsed. See doRefresh/isCredentialsExpired for details.
+        if (!skipCredentialsExpiryCheck && dataContainer != null && isCredentialsExpired(dataContainer)) {
+            invalidateAndThenRefreshData(dataContainer, onSuccess);
+            return true;
+        }
+
         if (dataContainer != null) {
             int segmentSize = getSegmentMaxRows();
             if (curRow != null && curRow.getVisualNumber() >= segmentSize && segmentSize > 0) {

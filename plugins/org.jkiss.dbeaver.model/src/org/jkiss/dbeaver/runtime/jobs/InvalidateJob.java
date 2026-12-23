@@ -216,10 +216,11 @@ public class InvalidateJob extends DataSourceJob {
         // this reset JDBCDataSource.openConnection() would keep using the stale cached copy.
         for (DBPDataSourceContainer container : containers) {
             try {
+                log.info("CREDS_EXPIRY: InvalidateJob refreshConfig+resetResolvedConnectionInfo for '" + container.getName() + "'");
                 container.getRegistry().refreshConfig(List.of(container.getId()));
                 container.resetResolvedConnectionInfo();
             } catch (Exception e) {
-                log.debug("Error refreshing config for '" + container.getName() + "'", e);
+                log.info("CREDS_EXPIRY: error refreshing config for '" + container.getName() + "'", e);
             }
         }
 
