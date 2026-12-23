@@ -554,6 +554,11 @@ public class DataSourceDescriptor
         }
     }
 
+    @Override
+    public void resetResolvedConnectionInfo() {
+        this.resolvedConnectionInfo = null;
+    }
+
     public void resetAllSecrets() {
         this.secretsResolved = false;
         this.secretsContainsDatabaseCreds = false;

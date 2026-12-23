@@ -209,6 +209,20 @@ public class InvalidateJob extends DataSourceJob {
     ) {
         monitor.beginTask("Invalidate data sources", containers.size());
 
+        // Re-read connection config and credentials from disk so that invalidate/reconnect
+        // picks up externally-rotated credentials or connection details (host/port/URL).
+        // Also discard the cached resolved configuration — InvalidateJob never calls the
+        // container's disconnect(), which is the only other place that clears it, so without
+        // this reset JDBCDataSource.openConnection() would keep using the stale cached copy.
+        for (DBPDataSourceContainer container : containers) {
+            try {
+                container.getRegistry().refreshConfig(List.of(container.getId()));
+                container.resetResolvedConnectionInfo();
+            } catch (Exception e) {
+                log.debug("Error refreshing config for '" + container.getName() + "'", e);
+            }
+        }
+
         final List<ContextInvalidateResult> finalResults = new ArrayList<>();
 
         for (DBCInvalidatePhase phase : DBCInvalidatePhase.values()) {

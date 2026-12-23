@@ -310,6 +310,13 @@ public interface DBPDataSourceContainer extends
     void resetAllSecrets();
 
     /**
+     * Discards the cached resolved connection configuration so that the next connect or invalidate
+     * rebuilds it from the current (possibly freshly reloaded) connection configuration.
+     */
+    default void resetResolvedConnectionInfo() {
+    }
+
+    /**
      * Make variable resolver for datasource properties.
      *
      * @param actualConfig if true then actual connection config will be used (e.g. with preprocessed host/port values).
